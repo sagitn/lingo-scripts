@@ -1,5 +1,5 @@
-// signature: MEYCIQC99V14AANlKq3Gue86bH1yT2OtFx5uaqAxxR4meKB2+AIhALycmtGLSkpkZOfS787+NEz/+xiKEFXAqukt4QBAJFlA
-// lingo-api: 1; version: 3
+// signature: MEYCIQDbjfKKqScmm1Ha7SgXcsxEPw72sk5SSx5cKqwtz7SFugIhALQqh2+cmqN3KDwsy27yNryXzw1e6v8NxvJLhwFRHTl1
+// lingo-api: 1; version: 4
 // 一次运行一个独立实例。索引仅在本次页面快照内有效。
 var phase = 0, round = 1, step = 0, prior = 0, work = false;
 var resume = "", resumeQ = 1, confirmed = 0, attempts = 0, current = -1;
@@ -8,12 +8,7 @@ var progressAt = -1, retryAt = 0, exitStep = 0;
 var entryReadyAt = -1, pendingCard = "", cardSince = 0;
 var outsideAt = -1, missingAt = -1, profileAt = -1, profileKey = "";
 var entering = false, opened = false, failures = 0;
-var pendingPlays = 0, pendingChapter = "", pendingQ = 1, playedAt = 0;
-
-function clearPending() {
-    pendingPlays = 0;
-    pendingChapter = "";
-}
+var pendingPlays = 0, playedAt = 0;
 
 function tick(view) {
     var now = view.now, a = view.nodes, log = [], observe = false;
@@ -51,16 +46,12 @@ function tick(view) {
     function tap(n, wait) { return n && n.visible && n.w > 0 && n.h > 0 ? result("tap", n, wait) : result(); }
     function stop(why) { var r = result(); r.stop = why; return r; }
     function progress() { progressAt = now; retryAt = 0; }
-    function recover(why, replay) {
+    function recover(why) {
         if (++failures > 3) return stop("连续重进 3 次仍无进展，停止连播：" + why);
-        if (replay) {
-            resume = pendingChapter; resumeQ = pendingQ;
-            var index = done.indexOf(resume);
-            if (index >= 0) done.splice(index);
-        } else if (phase === 2) {
+        if (phase === 2) {
             resume = chapter; resumeQ = Math.max(1, confirmed + 1);
         }
-        clearPending();
+        pendingPlays = 0;
         outsideAt = missingAt = entryReadyAt = profileAt = -1;
         phase = 5; work = false; stable = exitStep = 0; signature = pendingCard = ""; progress();
         log.push("恢复 #" + (++attempts) + "：" + why + "；退出小程序再核对账号" +
@@ -90,7 +81,7 @@ function tick(view) {
             if (now - outsideAt < 700) return result("wait", null, 700 - (now - outsideAt));
             entering = true; opened = work = false;
             if (phase === 4) { round++; done = []; chapter = ""; confirmed = 0; }
-            phase = 0; progress(); log.push("已确认退出小程序，重新进入工作台");
+            phase = 0; progress(); log.push("已确认回到企业微信，重新进入工作台");
             return result();
         }
         outsideAt = -1;
@@ -127,7 +118,7 @@ function tick(view) {
     if (entering && !opened) return recover("未点击入口就重新出现小程序");
     // XP often arrives on the next question. Count plays since the last actual increase.
     if ((phase === 1 || phase === 2) && points > current) {
-        current = points; observe = true; failures = 0; clearPending();
+        current = points; observe = true; failures = pendingPlays = 0;
     }
     var ok = find("确定") || find("知道了");
     if (ok) {
@@ -196,10 +187,16 @@ function tick(view) {
         pendingCard = "";
         stable = visible && visible === signature ? stable + 1 : 0; signature = visible;
         if (stable >= 2 && !resume && done.length) {
-            log.push("轮次 " + round + " 完成，等待确认退出小程序");
-            clearPending();
+            pendingPlays = 0;
             phase = 4; work = false; stable = exitStep = 0; signature = ""; outsideAt = -1;
-            progress(); return result();
+            progress();
+            if (view.canRestartWeCom) {
+                log.push("轮次 " + round + " 完成，正在结束企业微信进程");
+                retryAt = now + 10000;
+                return result("restartWeCom", null, 350);
+            }
+            log.push("轮次 " + round + " 完成，重开小程序（重启企业微信需 APK v19）");
+            return result();
         }
         if (bottom <= top) return result();
         var scroll = result("scroll", list, 600);
@@ -250,22 +247,20 @@ function tick(view) {
     if (step !== 2) {
         var play = tap(find("btnPlayInline"), "play");
         if (play.action === "tap") {
-            if (!pendingPlays) { pendingChapter = chapter; pendingQ = q; }
             pendingPlays++; playedAt = now;
             step = 2; before = xp.value; prior = q; progress();
         }
         return play;
     }
-    if (pendingPlays >= 5) {
-        if (now - playedAt < 2000) return result("wait", null, 200);
-        return recover("连续 5 句经验未增加", true);
-    }
+    if (pendingPlays >= 5 && now - playedAt < 2000) return result("wait", null, 200);
     confirmed = q; progress();
     log.push("轮 " + round + " · " + chapter + " · " + q + "/" + total + " · " + before + " → " + xp.value);
+    // Keep completed positions even when no XP was awarded, including a chapter boundary.
+    if (q === total) { done.push(chapter); phase = 1; step = 0; }
+    if (pendingPlays >= 5) return recover("连续 5 句经验未增加");
     if (q < total) {
         step = 3; retryAt = now + 400;
         return tap(find("btnNext"), "next");
     }
-    done.push(chapter); phase = 1; step = 0;
     return tap(practice, 300);
 }
