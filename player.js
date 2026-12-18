@@ -1,5 +1,5 @@
-// signature: MEYCIQDbjfKKqScmm1Ha7SgXcsxEPw72sk5SSx5cKqwtz7SFugIhALQqh2+cmqN3KDwsy27yNryXzw1e6v8NxvJLhwFRHTl1
-// lingo-api: 1; version: 4
+// signature: MEUCIQDgPDVQ7RpPHLTuLK0R0TvJ+dvVQNZA9px5XXWGQ5KtxQIgAQawdOB1GkwZA9qiC6K0LLKTq3bB/qn7oM43Kk2X70c=
+// lingo-api: 1; version: 5
 // 一次运行一个独立实例。索引仅在本次页面快照内有效。
 var phase = 0, round = 1, step = 0, prior = 0, work = false;
 var resume = "", resumeQ = 1, confirmed = 0, attempts = 0, current = -1;
@@ -9,6 +9,7 @@ var entryReadyAt = -1, pendingCard = "", cardSince = 0;
 var outsideAt = -1, missingAt = -1, profileAt = -1, profileKey = "";
 var entering = false, opened = false, failures = 0;
 var pendingPlays = 0, playedAt = 0;
+var seekFrom = 0, seekAt = 0, seekTries = 0, bestDistance = Infinity;
 
 function tick(view) {
     var now = view.now, a = view.nodes, log = [], observe = false;
@@ -58,6 +59,28 @@ function tick(view) {
             (resume ? "，待续 " + resume + " 第" + resumeQ + "句" : ""));
         return result();
     }
+    // Seeking is independent of playback speed. A tap is not proof the page advanced.
+    function seek(q, target) {
+        var distance = Math.abs(target - q);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            progressAt = now;
+        }
+        var same = seekFrom === q;
+        if (same && now - seekAt < 1500) return result();
+        if (same && seekTries >= 3)
+            return recover("翻题 3 次仍在第" + q + "句，目标第" + target + "句");
+        var button = find(q > target ? "btnPrev" : "btnNext");
+        if (!button || button.enabled === false) return result();
+        var move = tap(button, 600);
+        if (move.action === "tap") {
+            seekTries = same ? seekTries + 1 : 1;
+            if (!seekFrom || same || distance % 5 === 0)
+                log.push((same ? "重试翻题" : "定位续播") + " · 当前第" + q + "句，目标第" + target + "句");
+            seekFrom = q; seekAt = now;
+        }
+        return move;
+    }
     // 超时按实际时间计算，检查频率提高后仍给慢页面留足时间。
     if (now - progressAt >= 38500) {
         if (phase === 4 || phase === 5) return stop("无法确认已退出小程序，停止连播");
@@ -73,8 +96,13 @@ function tick(view) {
     var points = score ? +score[1] : -1;
     var tab = find("工作台"), nav = find("nae");
     // A split-screen workbench can coexist with the lesson. An empty header is not an exit.
-    var web = xp || find("oe9") || find("courseList") || find("profileWecomUserid") ||
-        find("courseTitle") || a.some(function(n) { return n.visible && /^LingoSpeak!/i.test(n.value); });
+    var lingo = xp || a.some(function(n) { return n.visible && /^LingoSpeak!/i.test(n.value); });
+    var web = lingo || find("oe9") || find("courseList") || find("profileWecomUserid") || find("courseTitle");
+    // Launching WeCom can restore the previous run's lesson, with its XP already credited.
+    if (phase === 0 && !entering && !opened && lingo) {
+        phase = 5; work = false; progress();
+        log.push("启动时检测到上次的小程序页面，先返回工作台再进入");
+    }
     if (phase === 4 || phase === 5) {
         if (!web && (tab || nav)) {
             if (outsideAt < 0) outsideAt = now;
@@ -89,7 +117,7 @@ function tick(view) {
         if (exitStep >= 6) return stop("退出小程序 6 次仍未回到企业微信，停止连播");
         retryAt = now + 3000;
         var close = find("n54") || find("o6g");
-        if (exitStep++ === 0 && web && close) return tap(close, 500);
+        if (exitStep++ === 1 && web && close) return tap(close, 500);
         return result("back", null, 500);
     }
     if (!xp) {
@@ -179,6 +207,7 @@ function tick(view) {
                 pendingCard = "";
                 chapter = title; confirmed = resume ? resumeQ - 1 : 0;
                 stable = step = prior = 0; signature = ""; phase = 2; progress();
+                seekFrom = seekTries = 0; bestDistance = Infinity;
                 entryReadyAt = -1;
                 retryAt = now + 1500;
                 return tap(btn);
@@ -218,11 +247,12 @@ function tick(view) {
     var counter = /^(\d+)\/(\d+)$/.exec(val("counter"));
     if (!counter) { entryReadyAt = -1; return result(); }
     var q = +counter[1], total = +counter[2];
+    if (q < 1 || q > total) return result();
     if (step === 0) {
         var target = resume ? Math.min(total, resumeQ) : 1;
         if (q !== target) {
             entryReadyAt = -1;
-            return tap(find(q > target ? "btnPrev" : "btnNext"), 250);
+            return seek(q, target);
         }
         // Start only after the target question is usable. Re-locate it on the next snapshot.
         var first = find("btnPlayInline");
@@ -239,11 +269,7 @@ function tick(view) {
         if (remaining > 0) return result("wait", null, remaining);
         resume = ""; resumeQ = 1;
     }
-    if (step === 3 && q === prior) {
-        if (now < retryAt) return result();
-        retryAt = now + 400;
-        return tap(find("btnNext"));
-    }
+    if (step === 3 && q !== prior + 1) return seek(q, prior + 1);
     if (step !== 2) {
         var play = tap(find("btnPlayInline"), "play");
         if (play.action === "tap") {
@@ -259,8 +285,10 @@ function tick(view) {
     if (q === total) { done.push(chapter); phase = 1; step = 0; }
     if (pendingPlays >= 5) return recover("连续 5 句经验未增加");
     if (q < total) {
-        step = 3; retryAt = now + 400;
-        return tap(find("btnNext"), "next");
+        var next = tap(find("btnNext"), "next");
+        step = 3; bestDistance = 1;
+        seekFrom = q; seekAt = now; seekTries = next.action === "tap" ? 1 : 0;
+        return next;
     }
     return tap(practice, 300);
 }
