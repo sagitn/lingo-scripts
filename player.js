@@ -1,5 +1,5 @@
-// signature: MEUCIQDgPDVQ7RpPHLTuLK0R0TvJ+dvVQNZA9px5XXWGQ5KtxQIgAQawdOB1GkwZA9qiC6K0LLKTq3bB/qn7oM43Kk2X70c=
-// lingo-api: 1; version: 5
+// signature: MEUCIQC5LSYOMLKuefqDye9xwLJVyGM/pWDfPsNaPmPnGldlrQIgfX34T0g6W4+MVhHZX2FmKeMbG+v2xsi6cBSzIuXVCGU=
+// lingo-api: 1; version: 6
 // 一次运行一个独立实例。索引仅在本次页面快照内有效。
 var phase = 0, round = 1, step = 0, prior = 0, work = false;
 var resume = "", resumeQ = 1, confirmed = 0, attempts = 0, current = -1;
@@ -113,11 +113,10 @@ function tick(view) {
             return result();
         }
         outsideAt = -1;
-        if (now < retryAt) return result();
-        if (exitStep >= 6) return stop("退出小程序 6 次仍未回到企业微信，停止连播");
+        if (!web || now < retryAt) return result();
+        if (exitStep >= 6) return stop("系统返回 6 次仍未退出小程序，停止连播");
+        exitStep++;
         retryAt = now + 3000;
-        var close = find("n54") || find("o6g");
-        if (exitStep++ === 1 && web && close) return tap(close, 500);
         return result("back", null, 500);
     }
     if (!xp) {
@@ -219,12 +218,7 @@ function tick(view) {
             pendingPlays = 0;
             phase = 4; work = false; stable = exitStep = 0; signature = ""; outsideAt = -1;
             progress();
-            if (view.canRestartWeCom) {
-                log.push("轮次 " + round + " 完成，正在结束企业微信进程");
-                retryAt = now + 10000;
-                return result("restartWeCom", null, 350);
-            }
-            log.push("轮次 " + round + " 完成，重开小程序（重启企业微信需 APK v19）");
+            log.push("轮次 " + round + " 完成，使用系统返回退出小程序");
             return result();
         }
         if (bottom <= top) return result();
