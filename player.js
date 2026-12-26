@@ -1,5 +1,5 @@
-// signature: MEUCIQC5LSYOMLKuefqDye9xwLJVyGM/pWDfPsNaPmPnGldlrQIgfX34T0g6W4+MVhHZX2FmKeMbG+v2xsi6cBSzIuXVCGU=
-// lingo-api: 1; version: 6
+// signature: MEYCIQDl7nm2FJt79alIoeALfSy2XficwUBfUvf1TG/efFQTpQIhAMkqn7W0o0XBS5uTszR3B9LdmyZh94KCabAQv3+1r8s5
+// lingo-api: 1; version: 10
 // 一次运行一个独立实例。索引仅在本次页面快照内有效。
 var phase = 0, round = 1, step = 0, prior = 0, work = false;
 var resume = "", resumeQ = 1, confirmed = 0, attempts = 0, current = -1;
@@ -10,6 +10,8 @@ var outsideAt = -1, missingAt = -1, profileAt = -1, profileKey = "";
 var entering = false, opened = false, failures = 0;
 var pendingPlays = 0, playedAt = 0;
 var seekFrom = 0, seekAt = 0, seekTries = 0, bestDistance = Infinity;
+var popupSince = -1, popupTaps = 0, popupNext = 0;
+var chapterMinimum = 0, shortTotal = 0, correctedTotals = Object.create(null);
 
 function tick(view) {
     var now = view.now, a = view.nodes, log = [], observe = false;
@@ -33,9 +35,9 @@ function tick(view) {
         return desc || text;
     }
     function val(key) { var n = find(key); return n ? n.value : ""; }
-    function subtree(root, limit) {
+    function subtree(root) {
         var list = [root];
-        for (var i = 0; i < list.length && (!limit || list.length <= limit); i++)
+        for (var i = 0; i < list.length; i++)
             for (var j = 0; j < list[i].children.length; j++) list.push(list[i].children[j]);
         return list;
     }
@@ -47,17 +49,74 @@ function tick(view) {
     function tap(n, wait) { return n && n.visible && n.w > 0 && n.h > 0 ? result("tap", n, wait) : result(); }
     function stop(why) { var r = result(); r.stop = why; return r; }
     function progress() { progressAt = now; retryAt = 0; }
+    function resetPopup() { popupSince = -1; popupTaps = popupNext = 0; }
     function recover(why) {
         if (++failures > 3) return stop("连续重进 3 次仍无进展，停止连播：" + why);
         if (phase === 2) {
             resume = chapter; resumeQ = Math.max(1, confirmed + 1);
         }
         pendingPlays = 0;
+        resetPopup();
         outsideAt = missingAt = entryReadyAt = profileAt = -1;
         phase = 5; work = false; stable = exitStep = 0; signature = pendingCard = ""; progress();
         log.push("恢复 #" + (++attempts) + "：" + why + "；退出小程序再核对账号" +
             (resume ? "，待续 " + resume + " 第" + resumeQ + "句" : ""));
         return result();
+    }
+    // The WebView exposes the modal beside appRoot. The lesson underneath remains clickable.
+    function popupLayer(root) {
+        if (root && root.parent >= 0) {
+            var siblings = a[root.parent].children;
+            for (var i = siblings.length - 1; i >= 0; i--) {
+                var layer = siblings[i];
+                if (layer === root || !layer.visible || !layer.children.length) continue;
+                var cx = root.x + root.w / 2, cy = root.y + root.h / 2;
+                if (layer.x <= cx && cx < layer.x + layer.w && layer.y <= cy && cy < layer.y + layer.h)
+                    return layer;
+            }
+        }
+        for (var j = a.length - 1; j >= 0; j--) {
+            var n = a[j];
+            if (n.visible && n.children.length && /^(?:modal|dialog|popup)(?:Root|Overlay|Mask)?$/i.test(n.id))
+                return n;
+        }
+        return null;
+    }
+    function popupButton(layer) {
+        var group = subtree(layer), choices = [], best = null, rank = Infinity;
+        for (var i = 0; i < group.length; i++) {
+            var button = group[i];
+            if (button === layer && button.children.length) continue;
+            if (!button.visible || !button.clickable || !button.w || !button.h) continue;
+            choices.push(button);
+            if (button.enabled === false) continue;
+            var labels = subtree(button);
+            for (var j = 0; j < labels.length; j++) {
+                var n = labels[j];
+                if (!n.visible) continue;
+                var label = (n.desc || n.text).trim();
+                var priority = /^(关闭|關閉|×|✕|close)$/i.test(label) || /^(btnClose|closeBtn|close)$/i.test(n.id) ? 0 :
+                    /^(知道了|我知道了|取消|稍后再说|cancel)$/i.test(label) ? 1 :
+                    /^(确定|確定|确认|確認|好|好的|ok)$/i.test(label) ? 2 : Infinity;
+                if (priority < rank) { best = button; rank = priority; }
+            }
+        }
+        if (best) return best;
+        return choices.length === 1 && choices[0].enabled !== false ? choices[0] : null;
+    }
+    function dismissPopup(layer) {
+        entryReadyAt = profileAt = -1;
+        pendingCard = "";
+        if (popupSince < 0) popupSince = now;
+        if (now < popupNext) return result("wait", null, popupNext - now);
+        if (popupTaps >= 3) return recover("弹窗点击 3 次后仍未关闭");
+        var button = popupButton(layer);
+        if (!button) return now - popupSince < 3000 ? result() : recover("弹窗没有可用的关闭按钮");
+        var move = tap(button, 400);
+        move.popupTap = ++popupTaps;
+        popupNext = now + 400;
+        log.push("点击弹窗按钮 · 第" + popupTaps + "次");
+        return move;
     }
     // Seeking is independent of playback speed. A tap is not proof the page advanced.
     function seek(q, target) {
@@ -92,12 +151,26 @@ function tick(view) {
         retryAt = now + 3000;
         return result("launch");
     }
-    var xp = find("headerXp"), score = /经验值[：:]\s*(\d+)/.exec(val("headerXp"));
+    // Some layouts expose the XP label separately. Only parse the value in headerXp.
+    var xp = find("headerXp"), score = /(?:经验值\s*[：:]\s*|^)([0-9]+)$/.exec(val("headerXp").trim());
     var points = score ? +score[1] : -1;
     var tab = find("工作台"), nav = find("nae");
     // A split-screen workbench can coexist with the lesson. An empty header is not an exit.
     var lingo = xp || a.some(function(n) { return n.visible && /^LingoSpeak!/i.test(n.value); });
     var web = lingo || find("oe9") || find("courseList") || find("profileWecomUserid") || find("courseTitle");
+    if (phase !== 4 && phase !== 5 && (lingo || find("courseTitle"))) {
+        var root = find("appRoot"), layer = popupLayer(root);
+        // Older flattened trees can expose just the confirmation button.
+        if (!layer && !root) {
+            var ok = find("确定") || find("知道了") || find("关闭");
+            if (ok && ok.clickable && !ok.children.length) layer = ok;
+        }
+        if (layer) return dismissPopup(layer);
+        if (popupSince >= 0) {
+            if (popupTaps) log.push("已确认弹窗关闭");
+            resetPopup();
+        }
+    }
     // Launching WeCom can restore the previous run's lesson, with its XP already credited.
     if (phase === 0 && !entering && !opened && lingo) {
         phase = 5; work = false; progress();
@@ -108,7 +181,10 @@ function tick(view) {
             if (outsideAt < 0) outsideAt = now;
             if (now - outsideAt < 700) return result("wait", null, 700 - (now - outsideAt));
             entering = true; opened = work = false;
-            if (phase === 4) { round++; done = []; chapter = ""; confirmed = 0; }
+            if (phase === 4) {
+                round++; done = []; chapter = ""; confirmed = 0;
+                correctedTotals = Object.create(null);
+            }
             phase = 0; progress(); log.push("已确认回到企业微信，重新进入工作台");
             return result();
         }
@@ -147,19 +223,6 @@ function tick(view) {
     if ((phase === 1 || phase === 2) && points > current) {
         current = points; observe = true; failures = pendingPlays = 0;
     }
-    var ok = find("确定") || find("知道了");
-    if (ok) {
-        entryReadyAt = -1;
-        var course = val("courseTitle");
-        for (var k = ok.parent; k >= 0; k = a[k].parent) {
-            var group = subtree(a[k], 12);
-            if (group.length > 12) break;
-            if (course && find(course, group) && group.some(function (n) {
-                return n.value.length > course.length && n.value.length > 40;
-            })) return tap(ok, 400);
-        }
-        return stop("遇到未识别的确认弹窗");
-    }
     if (phase === 0) {
         var uid = find("profileWecomUserid");
         if (!uid) { profileAt = -1; return tap(find("我的"), 300); }
@@ -186,24 +249,47 @@ function tick(view) {
     var list = find("courseList"), practice = find("练习");
     if (phase === 1) {
         if (!list) { pendingCard = ""; return tap(practice, 300); }
+        // Older APKs do not supply a filter. A resumed chapter keeps its original rule.
+        var minimum = view.minQuestions || 0;
         var top = Math.max(list.y, xp.y + xp.h), bottom = list.y + list.h, visible = "";
+        var views = find("views");
+        if (views) {
+            top = Math.max(top, views.y);
+            bottom = Math.min(bottom, views.y + views.h);
+        }
         if (practice && practice.y > top) bottom = Math.min(bottom, practice.y);
         for (var ci = 0; ci < list.children.length; ci++) {
-            var card = subtree(list.children[ci]), title = "", btn = null;
-            for (var j = 0; j < card.length; j++) {
-                var item = card[j], s = item.value;
+            var card = subtree(list.children[ci]), title = "", btn = null, count = 0;
+            // T875: the entire card, including the progress and Start label, is one button.
+            var whole = card[0];
+            if (card.length === 1 && whole.visible && whole.clickable && whole.enabled !== false) {
+                var label = (whole.desc || whole.text).trim().replace(/\s+/g, " ");
+                var compact = /^[A-Z]+\d+ (.+?) ([1-9]\d*) *句 *· *.+? 开始 *[→>]?$/.exec(label);
+                if (!compact) continue;
+                title = compact[1];
+                count = +compact[2];
+                btn = whole;
+            } else for (var j = 0; j < card.length; j++) {
+                var item = card[j], s = item.value.trim();
+                var size = /^([1-9]\d*)\s*句(?:\s*·|$)/.exec(s);
                 if (s.indexOf("开始") === 0) { if (item.visible) btn = item; }
-                else if (s.length > title.length && !/^\d+\s*句/.test(s)) title = s;
+                else if (size) count = +size[1];
+                else if (s.length > title.length && !/^(?:\d+\s*(?:句|\/)|已评分|尚未开始|未开始|进行中|已完成|[A-Z]+\d+$)/.test(s)) title = s;
             }
             if (!btn || btn.w <= 0 || btn.h <= 0 || btn.y < top || btn.y + btn.h > bottom ||
                 btn.x < list.x || btn.x + btn.w > list.x + list.w) continue;
-            visible += title + btn.y;
+            count = correctedTotals[title] || count;
+            // Include skipped cards in bottom detection, even on a page of only short chapters.
+            visible += title + ":" + count + "@" + btn.y + ";";
+            if (!resume && count < minimum) continue;
             if (title && done.indexOf(title) < 0 && (!resume || resume === title)) {
                 // Scrolling can continue after the first visible frame. Never tap a saved node.
-                var cardKey = [title, btn.x, btn.y, btn.w, btn.h].join("|");
+                var cardKey = [title, count, minimum, btn.x, btn.y, btn.w, btn.h].join("|");
                 if (cardKey !== pendingCard) { pendingCard = cardKey; cardSince = now; }
                 if (now - cardSince < 200) return result("wait", null, 200 - (now - cardSince));
                 pendingCard = "";
+                if (!resume) chapterMinimum = minimum;
+                shortTotal = 0;
                 chapter = title; confirmed = resume ? resumeQ - 1 : 0;
                 stable = step = prior = 0; signature = ""; phase = 2; progress();
                 seekFrom = seekTries = 0; bestDistance = Infinity;
@@ -213,12 +299,15 @@ function tick(view) {
             }
         }
         pendingCard = "";
+        if (visible) visible = minimum + "|" + visible;
         stable = visible && visible === signature ? stable + 1 : 0; signature = visible;
+        if (stable >= 2 && !resume && !done.length && minimum > 0)
+            return stop("未找到至少 " + minimum + " 题的章节，请调低最低题数或选择全部");
         if (stable >= 2 && !resume && done.length) {
             pendingPlays = 0;
             phase = 4; work = false; stable = exitStep = 0; signature = ""; outsideAt = -1;
             progress();
-            log.push("轮次 " + round + " 完成，使用系统返回退出小程序");
+            log.push("轮次 " + round + " 完成，使用系统返回退出小程序 · 已播 " + done.length + " 章");
             return result();
         }
         if (bottom <= top) return result();
@@ -236,13 +325,28 @@ function tick(view) {
         }
         if (!list || now < retryAt) return result();
         retryAt = now + 1500;
-        return tap(find(chapter, subtree(list)));
+        var heading = find(chapter, subtree(list));
+        if (heading) return tap(heading);
+        // Re-evaluate the current card bounds and stability before retrying a compact card.
+        resume = chapter; resumeQ = confirmed + 1; phase = 1;
+        return result();
     }
     var counter = /^(\d+)\/(\d+)$/.exec(val("counter"));
     if (!counter) { entryReadyAt = -1; return result(); }
     var q = +counter[1], total = +counter[2];
     if (q < 1 || q > total) return result();
     if (step === 0) {
+        // The lesson counter can briefly belong to the previous chapter while loading.
+        if (total < chapterMinimum) {
+            entryReadyAt = -1;
+            if (shortTotal !== total) { shortTotal = total; return result("wait", null, 300); }
+            if (!practice) return result();
+            correctedTotals[chapter] = total;
+            log.push("跳过 " + chapter + " · 实际 " + total + " 题，少于 " + chapterMinimum + " 题");
+            resume = ""; resumeQ = 1; phase = 1; progress();
+            return tap(practice, 300);
+        }
+        shortTotal = 0;
         var target = resume ? Math.min(total, resumeQ) : 1;
         if (q !== target) {
             entryReadyAt = -1;
